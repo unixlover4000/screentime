@@ -1,4 +1,4 @@
-// Saved data, all in ~/.taskheatmap
+// Saved data, all in ~/.screentime
 #pragma once
 #include <glib.h>
 

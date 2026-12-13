@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Task Heatmap
-Comment=Track time spent on activities
-Exec=task-heatmap
+Name=Screentime
+Comment=See where your time goes
+Exec=screentime
 Icon=x-office-calendar
 Categories=Utility;GTK;
 Terminal=false

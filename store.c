@@ -8,7 +8,7 @@ static GHashTable *lookup;      // "date\thour\tapp" -> Use *
 static GHashTable *overrides;   // app -> category
 
 static char *data_path(const char *name) {
-    char *dir = g_build_filename(g_get_home_dir(), ".taskheatmap", NULL);
+    char *dir = g_build_filename(g_get_home_dir(), ".screentime", NULL);
     g_mkdir_with_parents(dir, 0700);
     char *path = g_build_filename(dir, name, NULL);
     g_free(dir);
@@ -99,7 +99,26 @@ void store_save_options(void) {
     g_key_file_free(file);
 }
 
+// Before the rename, data lived in ~/.taskheatmap. Copies it over once.
+static void import_old_data(void) {
+    static const char *NAMES[] = {"usage.tsv", "categories.tsv", "settings.ini"};
+    char *dir = g_build_filename(g_get_home_dir(), ".screentime", NULL);
+    gboolean first_run = !g_file_test(dir, G_FILE_TEST_EXISTS);
+    g_free(dir);
+
+    for (guint i = 0; first_run && i < G_N_ELEMENTS(NAMES); i++) {
+        char *old = g_build_filename(g_get_home_dir(), ".taskheatmap", NAMES[i], NULL);
+        char *text = NULL;
+        if (g_file_get_contents(old, &text, NULL, NULL)) {
+            write_data_file(NAMES[i], text);
+        }
+        g_free(text);
+        g_free(old);
+    }
+}
+
 void store_load(void) {
+    import_old_data();
     uses = g_ptr_array_new();
     lookup = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     overrides = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);

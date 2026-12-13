@@ -712,7 +712,7 @@ static GtkWidget *build_options_page(GtkApplication *app) {
     gtk_box_pack_start(GTK_BOX(page), check("Track screen time", &options.tracking), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), check("Keep tracking after the window is closed", &options.keep_running), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), check("Weeks start on Sunday", &options.sunday_first), FALSE, FALSE, 0);
-    GtkWidget *quit = gtk_button_new_with_label("Quit Task Heatmap");
+    GtkWidget *quit = gtk_button_new_with_label("Quit Screentime");
     gtk_widget_set_halign(quit, GTK_ALIGN_START);
     g_signal_connect(quit, "clicked", G_CALLBACK(on_quit_clicked), app);
     gtk_box_pack_end(GTK_BOX(page), quit, FALSE, FALSE, 0);
@@ -730,7 +730,7 @@ static gboolean on_close(GtkWidget *widget, GdkEvent *event, gpointer data) {
 static void build_window(GtkApplication *app) {
     store_load();
     window = gtk_application_window_new(app);
-    gtk_window_set_title(GTK_WINDOW(window), "Task Heatmap");
+    gtk_window_set_title(GTK_WINDOW(window), "Screentime");
     gtk_window_set_default_size(GTK_WINDOW(window), 760, 640);
     g_signal_connect(window, "delete-event", G_CALLBACK(on_close), NULL);
 
@@ -786,7 +786,7 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *command, 
         }
     } else {
         g_application_command_line_printerr(command,
-            "Usage: task-heatmap [--hidden | --pause | --resume | --quit]\n");
+            "Usage: screentime [--hidden | --pause | --resume | --quit]\n");
         status = 1;
     }
     g_strfreev(argv);
@@ -794,7 +794,7 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *command, 
 }
 
 int main(int argc, char *argv[]) {
-    GtkApplication *app = gtk_application_new("io.github.unixlover4000.TaskHeatmap",
+    GtkApplication *app = gtk_application_new("io.github.unixlover4000.Screentime",
                                               G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(app, "command-line", G_CALLBACK(on_command_line), NULL);
     g_unix_signal_add(SIGINT, on_signal, app);
