@@ -1,14 +1,16 @@
-# Maintainer: Your Name <youremail@example.com>
+# Maintainer: unixlover4000
 pkgname=task-heatmap
-pkgver=1.0
+pkgver=2.0
 pkgrel=1
 pkgdesc="A simple task tracker with a GTK-based heatmap visualization"
 arch=('x86_64')
-url="https://yourprojecturl.example.com"
+url="https://github.com/unixlover4000/task-heatmap"
 license=('MIT')
 depends=('gtk3')
-source=("task_heatmap.c" "Makefile")
-md5sums=('SKIP' 'SKIP')
+optdepends=('hyprland: automatic time logging')
+source=("task_heatmap.c" "store.c" "store.h" "tracker.c" "tracker.h"
+        "Makefile" "task-heatmap.desktop")
+md5sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 build() {
   cd "$srcdir"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Task Heatmap
+Comment=Track time spent on activities
+Exec=task-heatmap
+Icon=x-office-calendar
+Categories=Utility;GTK;
+Terminal=false

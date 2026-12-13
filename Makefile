@@ -1,16 +1,19 @@
 CC = gcc
-CFLAGS = `pkg-config --cflags gtk+-3.0` -Wall
-LDFLAGS = `pkg-config --libs gtk+-3.0`
+CFLAGS += -Wall $(shell pkg-config --cflags gtk+-3.0)
+LDLIBS += $(shell pkg-config --libs gtk+-3.0)
 PREFIX = /usr
+SOURCES = task_heatmap.c store.c tracker.c
 
 all: task-heatmap
 
-task-heatmap: task_heatmap.c
-	$(CC) $(CFLAGS) -o task-heatmap task_heatmap.c $(LDFLAGS)
+task-heatmap: $(SOURCES) store.h tracker.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)
 
 install: task-heatmap
 	install -Dm755 task-heatmap $(DESTDIR)$(PREFIX)/bin/task-heatmap
+	install -Dm644 task-heatmap.desktop $(DESTDIR)$(PREFIX)/share/applications/task-heatmap.desktop
 
 clean:
 	rm -f task-heatmap
 
+.PHONY: all install clean
