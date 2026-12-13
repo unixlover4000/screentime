@@ -6,6 +6,7 @@ Options options = {TRUE, TRUE, FALSE};
 GPtrArray *uses;
 static GHashTable *lookup;      // "date\thour\tapp" -> Use *
 static GHashTable *overrides;   // app -> category
+static GHashTable *ignored;     // set of apps
 
 static char *data_path(const char *name) {
     char *dir = g_build_filename(g_get_home_dir(), ".screentime", NULL);
@@ -61,6 +62,52 @@ void store_save_usage(void) {
         }
     }
     write_data_file("usage.tsv", text->str);
+    g_string_free(text, TRUE);
+}
+
+void store_remove(const char *app) {
+    for (guint i = uses->len; i > 0; i--) {
+        Use *u = g_ptr_array_index(uses, i - 1);
+        if (strcmp(u->app, app) == 0) {
+            char *key = g_strdup_printf("%s\t%d\t%s", u->date, u->hour, u->app);
+            g_hash_table_remove(lookup, key);
+            g_free(key);
+            g_ptr_array_remove_index(uses, i - 1);
+            g_free(u->app);
+            g_free(u);
+        }
+    }
+    store_save_usage();
+}
+
+gboolean store_ignored(const char *app) {
+    if (g_hash_table_contains(ignored, app)) {
+        return TRUE;
+    }
+    char *class = g_strndup(app, strcspn(app, "/"));
+    gboolean found = g_hash_table_contains(ignored, class);
+    g_free(class);
+    return found;
+}
+
+GList *store_ignored_list(void) {
+    return g_list_sort(g_hash_table_get_keys(ignored), (GCompareFunc)strcmp);
+}
+
+void store_set_ignored(const char *app, gboolean ignore) {
+    if (ignore) {
+        g_hash_table_add(ignored, g_strdup(app));
+    } else {
+        g_hash_table_remove(ignored, app);
+    }
+
+    GString *text = g_string_new(NULL);
+    GList *apps = store_ignored_list();
+    for (GList *l = apps; l != NULL; l = l->next) {
+        g_string_append_printf(text, "%s\n", (char *)l->data);
+    }
+    g_list_free(apps);
+    write_data_file("ignored.txt", text->str);
     g_string_free(text, TRUE);
 }
 
@@ -140,6 +187,15 @@ void store_load(void) {
             g_hash_table_insert(overrides, g_strdup(field[0]), g_strdup(field[1]));
         }
         g_strfreev(field);
+    }
+    g_strfreev(lines);
+
+    ignored = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    lines = read_data_lines("ignored.txt");
+    for (int i = 0; lines[i] != NULL; i++) {
+        if (lines[i][0] != '\0') {
+            g_hash_table_add(ignored, g_strdup(lines[i]));
+        }
     }
     g_strfreev(lines);
 

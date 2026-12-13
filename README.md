@@ -2,6 +2,10 @@
 
 Screen time tracker for Hyprland. It records how long each app is focused and sorts apps into categories.
 
+![Screentime day view with sample data](assets/screenshot.png)
+
+*Shown with sample data.*
+
 ## Install
 
 ```

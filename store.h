@@ -25,3 +25,11 @@ void store_save_usage(void);
 const char *store_override(const char *app);
 void store_set_override(const char *app, const char *category);
 void store_save_options(void);
+
+// Deletes everything logged for an app
+void store_remove(const char *app);
+// Apps the user doesn't want tracked. Ignoring a browser covers its sites.
+gboolean store_ignored(const char *app);
+void store_set_ignored(const char *app, gboolean ignore);
+// Sorted names of the ignored apps; free the list, not the strings
+GList *store_ignored_list(void);

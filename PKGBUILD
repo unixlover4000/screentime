@@ -1,6 +1,6 @@
 # Maintainer: unixlover4000
 pkgname=screentime
-pkgver=4.0
+pkgver=4.1
 pkgrel=1
 pkgdesc="Screen time tracker with a GTK heatmap, for Hyprland"
 arch=('x86_64')

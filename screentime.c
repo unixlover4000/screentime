@@ -31,6 +31,7 @@ static GtkWidget *status_label;
 static GtkWidget *year_area;
 static GtkWidget *year_label;
 static GtkWidget *year_filter;
+static GtkWidget *ignored_box;
 static View views[2] = {{.days = 1}, {.days = 7}};
 
 static gboolean paused;
@@ -104,7 +105,7 @@ static void view_bars(const View *v, int bars[24][CATEGORY_COUNT]) {
     for (guint i = 0; i < uses->len; i++) {
         const Use *u = g_ptr_array_index(uses, i);
         int column = view_column(v, dates, u);
-        if (column >= 0) {
+        if (column >= 0 && !store_ignored(u->app)) {
             bars[v->days == 1 ? u->hour : column][category_of(u->app)] += u->seconds;
         }
     }
@@ -123,7 +124,7 @@ static GPtrArray *view_apps(const View *v) {
     GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint i = 0; i < uses->len; i++) {
         const Use *u = g_ptr_array_index(uses, i);
-        if (view_column(v, dates, u) < 0) continue;
+        if (view_column(v, dates, u) < 0 || store_ignored(u->app)) continue;
         AppTime *t = g_hash_table_lookup(seen, u->app);
         if (t == NULL) {
             t = g_new0(AppTime, 1);
@@ -274,6 +275,54 @@ static GtkWidget *category_button(const char *app) {
     return button;
 }
 
+static void rebuild_ignored(void);
+
+static void on_remove_app(GtkMenuItem *item, gpointer app) {
+    char *name = category_app_name(app);
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,
+        GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Remove all time for %s?", name);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+        "This deletes its whole history and can't be undone.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "Cancel", GTK_RESPONSE_CANCEL,
+                           "Remove", GTK_RESPONSE_ACCEPT, NULL);
+    g_free(name);
+
+    // Refreshing the list frees the menu's copy of the name, so keep one
+    char *key = g_strdup(app);
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        store_remove(key);
+        refresh_all();
+    }
+    gtk_widget_destroy(dialog);
+    g_free(key);
+}
+
+static void on_ignore_app(GtkMenuItem *item, gpointer app) {
+    char *key = g_strdup(app);
+    store_set_ignored(key, TRUE);
+    rebuild_ignored();
+    refresh_all();
+    g_free(key);
+}
+
+static void add_app_action(GtkWidget *menu, const char *text, GCallback action, const char *app) {
+    GtkWidget *item = gtk_menu_item_new_with_label(text);
+    g_signal_connect_data(item, "activate", action, g_strdup(app),
+                          (GClosureNotify)(void (*)(void))g_free, 0);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static GtkWidget *actions_button(const char *app) {
+    GtkWidget *button = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(button), "⋮"); // text, so no icon theme is needed
+    GtkWidget *menu = gtk_menu_new();
+    add_app_action(menu, "Remove", G_CALLBACK(on_remove_app), app);
+    add_app_action(menu, "Don't track", G_CALLBACK(on_ignore_app), app);
+    gtk_widget_show_all(menu);
+    gtk_menu_button_set_popup(GTK_MENU_BUTTON(button), menu);
+    return button;
+}
+
 static GtkWidget *app_row(const AppTime *t, int most) {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     gtk_container_set_border_width(GTK_CONTAINER(row), 6);
@@ -305,6 +354,10 @@ static GtkWidget *app_row(const AppTime *t, int most) {
     GtkWidget *button = category_button(t->app);
     gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
     gtk_box_pack_start(GTK_BOX(row), button, FALSE, FALSE, 0);
+
+    GtkWidget *actions = actions_button(t->app);
+    gtk_widget_set_valign(actions, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(row), actions, FALSE, FALSE, 0);
 
     g_object_set_data(G_OBJECT(row), "share", share);
     g_object_set_data(G_OBJECT(row), "spent", spent);
@@ -381,7 +434,12 @@ static void update_view(View *v) {
     for (int c = 0; c < CATEGORY_COUNT; c++) {
         if (by_category[c] == 0) continue;
         char *each = duration(by_category[c]);
-        g_string_append_printf(legend, "%s<span foreground='%s'>■</span> %s  <b>%s</b>",
+        g_strdelimit(each, " ", '\x1f');
+        char **words = g_strsplit(each, "\x1f", -1);
+        g_free(each);
+        each = g_strjoinv("\u00a0", words);
+        g_strfreev(words);
+        g_string_append_printf(legend, "%s<span foreground='%s'>■</span>\u00a0%s\u00a0\u00a0<b>%s</b>",
                                legend->len ? "      " : "", CATEGORIES[c].colour,
                                CATEGORIES[c].name, each);
         g_free(each);
@@ -406,7 +464,7 @@ static GHashTable *year_totals(void) {
     GHashTable *totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (guint i = 0; i < uses->len; i++) {
         const Use *u = g_ptr_array_index(uses, i);
-        if (wanted >= 0 && category_of(u->app) != wanted) continue;
+        if (store_ignored(u->app) || (wanted >= 0 && category_of(u->app) != wanted)) continue;
         int sum = GPOINTER_TO_INT(g_hash_table_lookup(totals, u->date)) + u->seconds;
         g_hash_table_insert(totals, g_strdup(u->date), GINT_TO_POINTER(sum));
     }
@@ -567,7 +625,8 @@ static gboolean on_tick(gpointer data) {
     } else {
         char *key = category_key(app, title);
         char *name = category_app_name(key);
-        if (elapsed > 0) {
+        gboolean skip = store_ignored(key);
+        if (elapsed > 0 && !skip) {
             GDateTime *time = g_date_time_new_now_local();
             char *date = g_date_time_format(time, "%Y-%m-%d");
             store_add(date, g_date_time_get_hour(time), key, elapsed);
@@ -575,7 +634,11 @@ static gboolean on_tick(gpointer data) {
             g_date_time_unref(time);
             unsaved = TRUE;
         }
-        set_status("Tracking %s · %s", name, CATEGORIES[category_of(key)].name);
+        if (skip) {
+            set_status("Not tracking %s.", name);
+        } else {
+            set_status("Tracking %s · %s", name, CATEGORIES[category_of(key)].name);
+        }
         g_free(name);
         g_free(key);
     }
@@ -707,11 +770,55 @@ static void on_quit_clicked(GtkWidget *widget, gpointer app) {
     g_application_quit(G_APPLICATION(app));
 }
 
+static void on_track_again(GtkWidget *button, gpointer app) {
+    char *key = g_strdup(app);
+    store_set_ignored(key, FALSE);
+    rebuild_ignored();
+    refresh_all();
+    g_free(key);
+}
+
+// The list of ignored apps on the Options tab
+static void rebuild_ignored(void) {
+    GList *old = gtk_container_get_children(GTK_CONTAINER(ignored_box));
+    g_list_free_full(old, (GDestroyNotify)gtk_widget_destroy);
+
+    GList *apps = store_ignored_list();
+    if (apps == NULL) {
+        GtkWidget *none = gtk_label_new("None. Use the menu next to an app to stop tracking it.");
+        gtk_label_set_xalign(GTK_LABEL(none), 0);
+        gtk_box_pack_start(GTK_BOX(ignored_box), none, FALSE, FALSE, 0);
+    }
+    for (GList *l = apps; l != NULL; l = l->next) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        char *name = category_app_name(l->data);
+        GtkWidget *label = gtk_label_new(name);
+        g_free(name);
+        gtk_label_set_xalign(GTK_LABEL(label), 0);
+        gtk_label_set_width_chars(GTK_LABEL(label), 24);
+        GtkWidget *button = gtk_button_new_with_label("Track again");
+        g_signal_connect_data(button, "clicked", G_CALLBACK(on_track_again), g_strdup(l->data),
+                              (GClosureNotify)(void (*)(void))g_free, 0);
+        gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(row), button, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(ignored_box), row, FALSE, FALSE, 0);
+    }
+    g_list_free(apps);
+    gtk_widget_show_all(ignored_box);
+}
+
 static GtkWidget *build_options_page(GtkApplication *app) {
     GtkWidget *page = page_box();
     gtk_box_pack_start(GTK_BOX(page), check("Track screen time", &options.tracking), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), check("Keep tracking after the window is closed", &options.keep_running), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), check("Weeks start on Sunday", &options.sunday_first), FALSE, FALSE, 0);
+    GtkWidget *heading = gtk_label_new("Not tracked");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0);
+    gtk_box_pack_start(GTK_BOX(page), heading, FALSE, FALSE, 0);
+    ignored_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_pack_start(GTK_BOX(page), ignored_box, FALSE, FALSE, 0);
+    rebuild_ignored();
+
     GtkWidget *quit = gtk_button_new_with_label("Quit Screentime");
     gtk_widget_set_halign(quit, GTK_ALIGN_START);
     g_signal_connect(quit, "clicked", G_CALLBACK(on_quit_clicked), app);
