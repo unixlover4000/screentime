@@ -1,31 +1,20 @@
-#define _XOPEN_SOURCE
 #include <gtk/gtk.h>
-#include <time.h>
 #include <string.h>
 #include <stdlib.h>
 #include <glib.h> // For g_get_home_dir
-#include <sys/stat.h> // For mkdir
 
 #define DAYS_IN_YEAR 365
-#define MAX_TASKS 10
-#define FILENAME ".taskheatmap/tasks.dat"
-#define ACTIVITIES_FILE ".taskheatmap/activities.dat"
-#define FILE_PATH_LENGTH 256
-#define DIR_PATH_LENGTH 256
+#define DATA_DIR ".taskheatmap"
+#define LOG_FILE "log.tsv"              // one "date<TAB>activity<TAB>hours" line per entry
+#define ACTIVITIES_FILE "activities.dat" // one activity name per line
 
-// Define a structure to hold task data
 typedef struct {
-    char date[11];  // YYYY-MM-DD
+    char *date;     // YYYY-MM-DD
+    char *activity;
     int hours;
-} Task;
+} Entry;
 
-typedef struct {
-    char name[50];
-    Task tasks[DAYS_IN_YEAR];
-} TaskData;
-
-static TaskData task_data[MAX_TASKS] = {0};
-static char activities[MAX_TASKS][50] = {0};
+static GPtrArray *entries;
 static GtkWidget *stats_label;
 static GtkWidget *drawing_area;
 static GtkWidget *task_combo_box;
@@ -35,160 +24,177 @@ static GtkWidget *entry_add_activity;
 static GtkWidget *button_add_activity;
 static GtkWidget *button_remove_activity;
 static GtkWidget *advanced_checkbox;
-static int current_task_index = 0;
 
 // Function Declarations
-void get_current_date(char *buffer);
-void get_dotfile_path(char *path, size_t size);
-void ensure_directory_exists(const char *path);
-void save_tasks();
-void load_tasks();
-void save_activities();
-void load_activities();
-void add_activity(const char *activity);
-void reset_today_hours();
-void calculate_stats(int *total_hours, double *avg_hours_per_day, double *avg_hours_per_week, double *avg_hours_per_month, double *percent_studied);
 void update_stats_label();
-gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data);
-void on_log_hours(GtkButton *button, gpointer entry);
-void on_reset_hours(GtkButton *button, gpointer data);
-void on_task_changed(GtkComboBox *combo_box, gpointer data);
-void on_add_activity(GtkButton *button, gpointer entry);
-void on_remove_activity(GtkButton *button, gpointer entry);
-void on_advanced_checkbox_toggled(GtkToggleButton *toggle_button, gpointer data);
 
 // Helper Functions
-void get_current_date(char *buffer) {
-    time_t t = time(NULL);
-    struct tm tm = *localtime(&t);
-    sprintf(buffer, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+static void format_date(char *buffer, size_t size, int days_ago) {
+    GDateTime *now = g_date_time_new_now_local();
+    GDateTime *day = g_date_time_add_days(now, -days_ago);
+    char *text = g_date_time_format(day, "%Y-%m-%d");
+    g_strlcpy(buffer, text, size);
+    g_free(text);
+    g_date_time_unref(day);
+    g_date_time_unref(now);
 }
 
-void get_dotfile_path(char *path, size_t size) {
-    const char *home = g_get_home_dir(); // Get home directory
-    snprintf(path, size, "%s/%s", home, FILENAME); // Construct path
+static char *data_path(const char *name) {
+    char *dir = g_build_filename(g_get_home_dir(), DATA_DIR, NULL);
+    g_mkdir_with_parents(dir, 0700);
+    char *path = g_build_filename(dir, name, NULL);
+    g_free(dir);
+    return path;
 }
 
-void ensure_directory_exists(const char *path) {
-    char dir_path[DIR_PATH_LENGTH];
-    snprintf(dir_path, sizeof(dir_path), "%s", path);
+// Replaces the file in one step, so a failed write leaves the old one intact
+static void write_data_file(const char *name, const char *text) {
+    char *path = data_path(name);
+    GError *error = NULL;
+    if (!g_file_set_contents(path, text, -1, &error)) {
+        g_warning("Could not save %s: %s", path, error->message);
+        g_error_free(error);
+    }
+    g_free(path);
+}
 
-    // Find the last '/' in the path and null terminate to get the directory path
-    char *last_slash = strrchr(dir_path, '/');
-    if (last_slash != NULL) {
-        *last_slash = '\0'; // Null terminate at the last '/'
-        // Create the directory if it does not exist
-        struct stat st = {0};
-        if (stat(dir_path, &st) == -1) {
-            mkdir(dir_path, 0700); // Create the directory with permissions 0700
+static char **read_data_lines(const char *name) {
+    char *path = data_path(name);
+    char *text = NULL;
+    g_file_get_contents(path, &text, NULL, NULL); // No file means no data yet
+    char **lines = g_strsplit(text ? text : "", "\n", -1);
+    g_free(text);
+    g_free(path);
+    return lines;
+}
+
+static void entry_free(gpointer data) {
+    Entry *e = data;
+    g_free(e->date);
+    g_free(e->activity);
+    g_free(e);
+}
+
+static Entry *find_entry(const char *date, const char *activity) {
+    for (guint i = 0; i < entries->len; i++) {
+        Entry *e = g_ptr_array_index(entries, i);
+        if (strcmp(e->date, date) == 0 && strcmp(e->activity, activity) == 0) {
+            return e;
         }
     }
+    return NULL;
 }
 
-void save_tasks() {
-    char path[FILE_PATH_LENGTH];
-    get_dotfile_path(path, sizeof(path));
-
-    ensure_directory_exists(path); // Ensure the directory exists
-
-    FILE *file = fopen(path, "w");
-    if (file == NULL) {
-        perror("Could not open file");
-        exit(1);
+static void set_hours(const char *date, const char *activity, int hours) {
+    Entry *e = find_entry(date, activity);
+    if (e == NULL) {
+        e = g_new0(Entry, 1);
+        e->date = g_strdup(date);
+        e->activity = g_strdup(activity);
+        g_ptr_array_add(entries, e);
     }
-    fwrite(task_data, sizeof(TaskData), MAX_TASKS, file);
-    fclose(file);
+    e->hours = hours;
 }
 
-void load_tasks() {
-    char path[FILE_PATH_LENGTH];
-    get_dotfile_path(path, sizeof(path));
-
-    FILE *file = fopen(path, "r");
-    if (file == NULL) {
-        return;  // No file means no data yet
-    }
-
-    fread(task_data, sizeof(TaskData), MAX_TASKS, file);
-    fclose(file);
-}
-
-void save_activities() {
-    char path[FILE_PATH_LENGTH];
-    snprintf(path, sizeof(path), "%s/%s", g_get_home_dir(), ACTIVITIES_FILE);
-
-    ensure_directory_exists(path); // Ensure the directory exists
-
-    FILE *file = fopen(path, "w");
-    if (file == NULL) {
-        perror("Could not open file");
-        exit(1);
-    }
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (strlen(activities[i]) > 0) {
-            fprintf(file, "%s\n", activities[i]);
+static void save_log(void) {
+    GString *text = g_string_new(NULL);
+    for (guint i = 0; i < entries->len; i++) {
+        Entry *e = g_ptr_array_index(entries, i);
+        if (e->hours > 0) {
+            g_string_append_printf(text, "%s\t%s\t%d\n", e->date, e->activity, e->hours);
         }
     }
-    fclose(file);
+    write_data_file(LOG_FILE, text->str);
+    g_string_free(text, TRUE);
 }
 
-void load_activities() {
-    char path[FILE_PATH_LENGTH];
-    snprintf(path, sizeof(path), "%s/%s", g_get_home_dir(), ACTIVITIES_FILE);
+static void load_log(void) {
+    entries = g_ptr_array_new_with_free_func(entry_free);
 
-    FILE *file = fopen(path, "r");
-    if (file == NULL) {
-        return;  // No file means no data yet
+    char **lines = read_data_lines(LOG_FILE);
+    for (int i = 0; lines[i] != NULL; i++) {
+        char **field = g_strsplit(lines[i], "\t", 3);
+        if (g_strv_length(field) == 3) {
+            set_hours(field[0], field[1], atoi(field[2]));
+        }
+        g_strfreev(field);
     }
-
-    int i = 0;
-    while (i < MAX_TASKS && fgets(activities[i], sizeof(activities[i]), file)) {
-        activities[i][strcspn(activities[i], "\n")] = '\0'; // Remove newline
-        i++;
-    }
-    fclose(file);
+    g_strfreev(lines);
 }
 
-void add_activity(const char *activity) {
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (strlen(activities[i]) == 0) {
-            strncpy(activities[i], activity, sizeof(activities[i]));
-            break;
+// Position of an activity in the dropdown, or -1
+static int activity_index(const char *name) {
+    GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(task_combo_box));
+    GtkTreeIter iter;
+    int index = 0;
+    for (gboolean ok = gtk_tree_model_get_iter_first(model, &iter); ok;
+         ok = gtk_tree_model_iter_next(model, &iter), index++) {
+        char *text = NULL;
+        gtk_tree_model_get(model, &iter, 0, &text, -1);
+        int same = g_strcmp0(text, name) == 0;
+        g_free(text);
+        if (same) {
+            return index;
         }
     }
-    save_activities();
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(task_combo_box), activity);
+    return -1;
 }
 
-void reset_today_hours() {
+static void save_activities(void) {
+    GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(task_combo_box));
+    GtkTreeIter iter;
+    GString *text = g_string_new(NULL);
+    for (gboolean ok = gtk_tree_model_get_iter_first(model, &iter); ok;
+         ok = gtk_tree_model_iter_next(model, &iter)) {
+        char *name = NULL;
+        gtk_tree_model_get(model, &iter, 0, &name, -1);
+        g_string_append_printf(text, "%s\n", name);
+        g_free(name);
+    }
+    write_data_file(ACTIVITIES_FILE, text->str);
+    g_string_free(text, TRUE);
+}
+
+static void load_activities(void) {
+    char **lines = read_data_lines(ACTIVITIES_FILE);
+    for (int i = 0; lines[i] != NULL; i++) {
+        if (lines[i][0] != '\0' && activity_index(lines[i]) < 0) {
+            gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(task_combo_box), lines[i]);
+        }
+    }
+    g_strfreev(lines);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(task_combo_box), 0);
+}
+
+// Name of the selected activity (caller frees), or NULL if none
+static char *selected_activity(void) {
+    return gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(task_combo_box));
+}
+
+static int hours_days_ago(const char *activity, int days_ago) {
+    if (activity == NULL) {
+        return 0;
+    }
     char date[11];
-    get_current_date(date);
-
-    TaskData *data = &task_data[current_task_index];
-
-    for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        if (strcmp(data->tasks[i].date, date) == 0) {
-            data->tasks[i].hours = 0;  // Reset hours for today
-            save_tasks();
-            break;
-        }
-    }
-
-    update_stats_label(); // Update stats after resetting hours
+    format_date(date, sizeof(date), days_ago);
+    Entry *e = find_entry(date, activity);
+    return e ? e->hours : 0;
 }
 
 void calculate_stats(int *total_hours, double *avg_hours_per_day, double *avg_hours_per_week, double *avg_hours_per_month, double *percent_studied) {
-    TaskData *data = &task_data[current_task_index];
+    char *activity = selected_activity();
 
     *total_hours = 0;
     int days_with_hours = 0;
 
     for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        if (data->tasks[i].hours > 0) {
-            *total_hours += data->tasks[i].hours;
+        int hours = hours_days_ago(activity, i);
+        if (hours > 0) {
+            *total_hours += hours;
             days_with_hours++;
         }
     }
+    g_free(activity);
 
     *avg_hours_per_day = (double)(*total_hours) / DAYS_IN_YEAR;
     *avg_hours_per_week = *avg_hours_per_day * 7;
@@ -217,21 +223,10 @@ void update_stats_label() {
 gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
     int square_size = 20;
     int padding = 2;
-    int first_entry_index = -1;
-
-    TaskData *task_data_current = &task_data[current_task_index];
-
-    // Find the first entry
-    for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        if (task_data_current->tasks[i].hours > 0) {
-            first_entry_index = i;
-            break;
-        }
-    }
+    char *activity = selected_activity();
 
     for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        int display_index = (first_entry_index >= 0) ? (i - first_entry_index + DAYS_IN_YEAR - 1) % DAYS_IN_YEAR : i;
-        int hours = task_data_current->tasks[display_index].hours;
+        int hours = hours_days_ago(activity, DAYS_IN_YEAR - 1 - i); // Today is the last square
         int x = (i % 30) * (square_size + padding); // 30 days per row
         int y = (i / 30) * (square_size + padding);
 
@@ -245,83 +240,69 @@ gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
         cairo_rectangle(cr, x, y, square_size, square_size);
         cairo_fill(cr);
     }
+    g_free(activity);
 
     return FALSE;
+}
+
+static void refresh(void) {
+    update_stats_label();
+    gtk_widget_queue_draw(drawing_area); // Redraw the heatmap
+}
+
+// Sets today's hours for the selected activity; 0 clears them
+static void set_today(int hours) {
+    char *activity = selected_activity();
+    if (activity != NULL) {
+        char date[11];
+        format_date(date, sizeof(date), 0);
+        set_hours(date, activity, hours);
+        save_log();
+        g_free(activity);
+        refresh();
+    }
 }
 
 void on_log_hours(GtkButton *button, gpointer entry) {
     int hours = atoi(gtk_entry_get_text(GTK_ENTRY(entry)));
 
-    if (hours > 0) {
-        char date[11];
-        get_current_date(date);
-
-        TaskData *data = &task_data[current_task_index];
-        for (int i = 0; i < DAYS_IN_YEAR; i++) {
-            if (strcmp(data->tasks[i].date, date) == 0) {
-                data->tasks[i].hours = hours;
-                save_tasks();
-                break;
-            }
-        }
-
-        update_stats_label();
-        gtk_widget_queue_draw(drawing_area); // Redraw the heatmap
+    if (hours > 0 && hours <= 24) {
+        set_today(hours);
     }
 }
 
 void on_reset_hours(GtkButton *button, gpointer data) {
-    reset_today_hours();
-    update_stats_label();
-    gtk_widget_queue_draw(drawing_area); // Redraw the heatmap
+    set_today(0);
 }
 
 void on_task_changed(GtkComboBox *combo_box, gpointer data) {
-    current_task_index = gtk_combo_box_get_active(combo_box);
-
-    if (current_task_index >= 0) {
-        // Update the task data display
-        gtk_widget_queue_draw(drawing_area);
-        update_stats_label();
-    }
+    refresh();
 }
 
 void on_add_activity(GtkButton *button, gpointer entry) {
     const char *activity = gtk_entry_get_text(GTK_ENTRY(entry));
 
-    if (strlen(activity) > 0) {
-        add_activity(activity);
-        gtk_entry_set_text(GTK_ENTRY(entry), ""); // Clear the entry field
+    // Tabs would break the log format
+    if (activity[0] == '\0' || strchr(activity, '\t') != NULL) {
+        return;
     }
+    if (activity_index(activity) < 0) {
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(task_combo_box), activity);
+        save_activities();
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(task_combo_box), activity_index(activity));
+    gtk_entry_set_text(GTK_ENTRY(entry), ""); // Clear the entry field
 }
 
+// Removes the activity from the list. Its logged hours stay in the log.
 void on_remove_activity(GtkButton *button, gpointer entry) {
-    GtkComboBoxText *combo_box = GTK_COMBO_BOX_TEXT(task_combo_box);
-    gint active_index = gtk_combo_box_get_active(GTK_COMBO_BOX(combo_box));
+    int active = gtk_combo_box_get_active(GTK_COMBO_BOX(task_combo_box));
 
-    if (active_index != -1) {
-        // Remove only the current day's hours
-        char date[11];
-        get_current_date(date);
-
-        TaskData *data = &task_data[current_task_index];
-        if (strcmp(data->tasks[active_index].date, date) == 0) {
-            data->tasks[active_index].hours = 0; // Reset today's hours
-            save_tasks();
-        }
-
-        gtk_combo_box_text_remove(combo_box, active_index);
-        // Remove the activity from the list
-        for (int i = 0; i < MAX_TASKS; i++) {
-            if (strcmp(activities[i], gtk_combo_box_text_get_active_text(combo_box)) == 0) {
-                memset(activities[i], 0, sizeof(activities[i]));
-                break;
-            }
-        }
-
+    if (active >= 0) {
+        gtk_combo_box_text_remove(GTK_COMBO_BOX_TEXT(task_combo_box), active);
         save_activities();
-        update_stats_label();
-        gtk_widget_queue_draw(drawing_area);
+        gtk_combo_box_set_active(GTK_COMBO_BOX(task_combo_box), 0);
+        refresh();
     }
 }
 
@@ -409,7 +390,7 @@ int main(int argc, char *argv[]) {
     gtk_widget_set_visible(entry_add_activity, FALSE);
     gtk_widget_set_visible(button_remove_activity, FALSE);
 
-    load_tasks();
+    load_log();
     load_activities();
     update_stats_label();
 
