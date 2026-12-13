@@ -1,14 +1,17 @@
-# Maintainer: Your Name <youremail@example.com>
-pkgname=task-heatmap
-pkgver=1.0
+# Maintainer: unixlover4000
+pkgname=screentime
+pkgver=4.0
 pkgrel=1
-pkgdesc="A simple task tracker with a GTK-based heatmap visualization"
+pkgdesc="Screen time tracker with a GTK heatmap, for Hyprland"
 arch=('x86_64')
-url="https://yourprojecturl.example.com"
+url="https://github.com/unixlover4000/task-heatmap"
 license=('MIT')
 depends=('gtk3')
-source=("task_heatmap.c" "Makefile")
-md5sums=('SKIP' 'SKIP')
+conflicts=('task-heatmap')
+optdepends=('hyprland: needed for tracking')
+source=("screentime.c" "store.c" "store.h" "tracker.c" "tracker.h" "category.c" "category.h"
+        "Makefile" "screentime.desktop")
+md5sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 build() {
   cd "$srcdir"

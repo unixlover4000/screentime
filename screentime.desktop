@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Screentime
+Comment=See where your time goes
+Exec=screentime
+Icon=x-office-calendar
+Categories=Utility;GTK;
+Terminal=false

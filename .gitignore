@@ -1,0 +1,5 @@
+screentime
+task-heatmap
+/pkg/
+/src/
+*.pkg.tar.zst
