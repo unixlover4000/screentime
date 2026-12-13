@@ -46,48 +46,11 @@ gboolean tracker_focused(char **app, char **title) {
     return TRUE;
 }
 
-static int compare_names(gconstpointer a, gconstpointer b) {
-    return g_ascii_strcasecmp(*(const char **)a, *(const char **)b);
-}
-
-GPtrArray *tracker_open_apps(void) {
-    GPtrArray *apps = g_ptr_array_new_with_free_func(g_free);
-    char *out = hyprctl("clients");
-    if (out == NULL) {
-        return apps;
-    }
-    char **lines = g_strsplit(out, "\n", -1);
-    for (int i = 0; lines[i] != NULL; i++) {
-        const char *value = field(lines[i], "class");
-        if (value != NULL && *value != '\0' &&
-            !g_ptr_array_find_with_equal_func(apps, value, g_str_equal, NULL)) {
-            g_ptr_array_add(apps, g_strdup(value));
-        }
-    }
-    g_ptr_array_sort(apps, compare_names);
-    g_strfreev(lines);
-    g_free(out);
-    return apps;
-}
-
-const Rule *tracker_match(const char *app, const char *title) {
-    const Rule *any_title = NULL;
-    char *lower = g_utf8_strdown(title, -1);
-    const Rule *match = NULL;
-
-    for (guint i = 0; i < rules->len && match == NULL; i++) {
-        const Rule *r = g_ptr_array_index(rules, i);
-        if (g_ascii_strcasecmp(r->app, app) != 0) {
-            continue;
-        }
-        if (r->title[0] == '\0') {
-            if (any_title == NULL) any_title = r;
-        } else {
-            char *wanted = g_utf8_strdown(r->title, -1);
-            if (strstr(lower, wanted) != NULL) match = r;
-            g_free(wanted);
-        }
-    }
-    g_free(lower);
-    return match ? match : any_title;
+// hyprlock leaves the last window focused, so look for the process itself
+gboolean tracker_locked(void) {
+    const char *argv[] = {"pidof", "hyprlock", NULL};
+    int status = 1;
+    return g_spawn_sync(NULL, (char **)argv, NULL,
+                        G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                        NULL, NULL, NULL, NULL, &status, NULL) && status == 0;
 }

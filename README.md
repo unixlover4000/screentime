@@ -1,5 +1,5 @@
 # task-heatmap
-Basic heatmap task tracker written in C
+Screen time tracker for Hyprland, written in C
 
 ## Install (Arch)
 
@@ -9,9 +9,14 @@ makepkg -Cfsi
 
 Then run `task-heatmap`, or pick Task Heatmap in your app launcher.
 
-## Auto logging (Hyprland)
+## What it tracks
 
-Add rules on the Rules tab. While a matching window is focused, its time is logged.
+The focused window, checked every 5 seconds. Apps are sorted into categories using
+their desktop entry; in a browser, well-known sites are picked out by the window title
+(only the site's name is saved). Change any app's category from its button in the list.
+
+## Running it
+
 Tracking runs only while the app does. To start it with Hyprland, add to `hyprland.lua`:
 
 ```lua
@@ -20,10 +25,7 @@ hl.on("hyprland.start", function ()
 end)
 ```
 
-On the older `hyprland.conf` format, use `exec-once = task-heatmap --hidden`.
-
-It can't tell that you have walked away. With hypridle, pause it when idle
-by adding to `hypridle.conf`:
+Time stops while hyprlock is up. To also stop it when you walk away, add to `hypridle.conf`:
 
 ```
 listener {
@@ -33,4 +35,4 @@ listener {
 }
 ```
 
-Data is kept in `~/.taskheatmap`.
+Data is kept in `~/.taskheatmap`. Logs from earlier versions are left there untouched.

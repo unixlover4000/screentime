@@ -2,16 +2,10 @@
 #include <string.h>
 #include "store.h"
 
-typedef struct {
-    char *date;     // YYYY-MM-DD
-    char *activity;
-    int seconds;
-} Entry;
-
-static GPtrArray *entries;   // in the order first logged
-static GHashTable *lookup;   // "date\tactivity" -> Entry *
-GPtrArray *rules;
-Options options = {TRUE, TRUE, FALSE, 0};
+Options options = {TRUE, TRUE, FALSE};
+GPtrArray *uses;
+static GHashTable *lookup;      // "date\thour\tapp" -> Use *
+static GHashTable *overrides;   // app -> category
 
 static char *data_path(const char *name) {
     char *dir = g_build_filename(g_get_home_dir(), ".taskheatmap", NULL);
@@ -42,71 +36,49 @@ static char **read_data_lines(const char *name) {
     return lines;
 }
 
-static Entry *find_entry(const char *date, const char *activity) {
-    char *key = g_strconcat(date, "\t", activity, NULL);
-    Entry *e = g_hash_table_lookup(lookup, key);
-    g_free(key);
-    return e;
-}
-
-int store_seconds(const char *date, const char *activity) {
-    Entry *e = find_entry(date, activity);
-    return e ? e->seconds : 0;
-}
-
-void store_set_seconds(const char *date, const char *activity, int seconds) {
-    Entry *e = find_entry(date, activity);
-    if (e == NULL) {
-        e = g_new0(Entry, 1);
-        e->date = g_strdup(date);
-        e->activity = g_strdup(activity);
-        g_ptr_array_add(entries, e);
-        g_hash_table_insert(lookup, g_strconcat(date, "\t", activity, NULL), e);
+void store_add(const char *date, int hour, const char *app, int seconds) {
+    char *key = g_strdup_printf("%s\t%d\t%s", date, hour, app);
+    Use *use = g_hash_table_lookup(lookup, key);
+    if (use == NULL) {
+        use = g_new0(Use, 1);
+        g_strlcpy(use->date, date, sizeof(use->date));
+        use->hour = CLAMP(hour, 0, 23);
+        use->app = g_strdup(app);
+        g_ptr_array_add(uses, use);
+        g_hash_table_insert(lookup, key, use);
+    } else {
+        g_free(key);
     }
-    e->seconds = CLAMP(seconds, 0, 24 * 3600);
+    use->seconds += seconds;
 }
 
-void store_add_seconds(const char *date, const char *activity, int seconds) {
-    store_set_seconds(date, activity, store_seconds(date, activity) + seconds);
-}
-
-void store_save_log(void) {
+void store_save_usage(void) {
     GString *text = g_string_new(NULL);
-    for (guint i = 0; i < entries->len; i++) {
-        Entry *e = g_ptr_array_index(entries, i);
-        if (e->seconds > 0) {
-            char hours[G_ASCII_DTOSTR_BUF_SIZE]; // always a '.', whatever the locale
-            g_ascii_formatd(hours, sizeof(hours), "%.4f", e->seconds / 3600.0);
-            g_string_append_printf(text, "%s\t%s\t%s\n", e->date, e->activity, hours);
+    for (guint i = 0; i < uses->len; i++) {
+        Use *u = g_ptr_array_index(uses, i);
+        if (u->seconds > 0) {
+            g_string_append_printf(text, "%s\t%d\t%s\t%d\n", u->date, u->hour, u->app, u->seconds);
         }
     }
-    write_data_file("log.tsv", text->str);
+    write_data_file("usage.tsv", text->str);
     g_string_free(text, TRUE);
 }
 
-void store_add_rule(const char *app, const char *title, const char *activity) {
-    Rule *r = g_new0(Rule, 1);
-    r->app = g_strdup(app);
-    r->title = g_strdup(title);
-    r->activity = g_strdup(activity);
-    g_ptr_array_add(rules, r);
+const char *store_override(const char *app) {
+    return g_hash_table_lookup(overrides, app);
 }
 
-static void rule_free(gpointer data) {
-    Rule *r = data;
-    g_free(r->app);
-    g_free(r->title);
-    g_free(r->activity);
-    g_free(r);
-}
+void store_set_override(const char *app, const char *category) {
+    g_hash_table_insert(overrides, g_strdup(app), g_strdup(category));
 
-void store_save_rules(void) {
     GString *text = g_string_new(NULL);
-    for (guint i = 0; i < rules->len; i++) {
-        Rule *r = g_ptr_array_index(rules, i);
-        g_string_append_printf(text, "%s\t%s\t%s\n", r->app, r->title, r->activity);
+    GHashTableIter iter;
+    gpointer key, value;
+    g_hash_table_iter_init(&iter, overrides);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        g_string_append_printf(text, "%s\t%s\n", (char *)key, (char *)value);
     }
-    write_data_file("rules.tsv", text->str);
+    write_data_file("categories.tsv", text->str);
     g_string_free(text, TRUE);
 }
 
@@ -118,10 +90,9 @@ static void load_option(GKeyFile *file, const char *key, gboolean *value) {
 
 void store_save_options(void) {
     GKeyFile *file = g_key_file_new();
-    g_key_file_set_boolean(file, "options", "auto_log", options.auto_log);
+    g_key_file_set_boolean(file, "options", "tracking", options.tracking);
     g_key_file_set_boolean(file, "options", "keep_running", options.keep_running);
     g_key_file_set_boolean(file, "options", "sunday_first", options.sunday_first);
-    g_key_file_set_integer(file, "options", "colour", options.colour);
     char *text = g_key_file_to_data(file, NULL, NULL);
     write_data_file("settings.ini", text);
     g_free(text);
@@ -129,26 +100,25 @@ void store_save_options(void) {
 }
 
 void store_load(void) {
-    entries = g_ptr_array_new();
+    uses = g_ptr_array_new();
     lookup = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    rules = g_ptr_array_new_with_free_func(rule_free);
+    overrides = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 
-    char **lines = read_data_lines("log.tsv");
+    char **lines = read_data_lines("usage.tsv");
     for (int i = 0; lines[i] != NULL; i++) {
-        char **field = g_strsplit(lines[i], "\t", 3);
-        if (g_strv_length(field) == 3) {
-            double hours = g_ascii_strtod(field[2], NULL);
-            store_set_seconds(field[0], field[1], (int)(CLAMP(hours, 0, 24) * 3600 + 0.5));
+        char **field = g_strsplit(lines[i], "\t", 4);
+        if (g_strv_length(field) == 4) {
+            store_add(field[0], atoi(field[1]), field[2], atoi(field[3]));
         }
         g_strfreev(field);
     }
     g_strfreev(lines);
 
-    lines = read_data_lines("rules.tsv");
+    lines = read_data_lines("categories.tsv");
     for (int i = 0; lines[i] != NULL; i++) {
-        char **field = g_strsplit(lines[i], "\t", 3);
-        if (g_strv_length(field) == 3) {
-            store_add_rule(field[0], field[1], field[2]);
+        char **field = g_strsplit(lines[i], "\t", 2);
+        if (g_strv_length(field) == 2) {
+            g_hash_table_insert(overrides, g_strdup(field[0]), g_strdup(field[1]));
         }
         g_strfreev(field);
     }
@@ -157,19 +127,10 @@ void store_load(void) {
     char *path = data_path("settings.ini");
     GKeyFile *file = g_key_file_new();
     if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL)) {
-        load_option(file, "auto_log", &options.auto_log);
+        load_option(file, "tracking", &options.tracking);
         load_option(file, "keep_running", &options.keep_running);
         load_option(file, "sunday_first", &options.sunday_first);
-        options.colour = g_key_file_get_integer(file, "options", "colour", NULL);
     }
     g_key_file_free(file);
     g_free(path);
-}
-
-char **store_read_activities(void) {
-    return read_data_lines("activities.dat");
-}
-
-void store_write_activities(const char *text) {
-    write_data_file("activities.dat", text);
 }

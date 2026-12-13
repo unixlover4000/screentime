@@ -1,34 +1,27 @@
-// Saved data: activities' logged time, window rules and options, all in ~/.taskheatmap
+// Saved data, all in ~/.taskheatmap
 #pragma once
 #include <glib.h>
 
 typedef struct {
-    char *app;      // Hyprland window class
-    char *title;    // text the window title must contain, or "" for any
-    char *activity;
-} Rule;
+    char date[11];  // YYYY-MM-DD
+    int hour;       // 0 to 23
+    char *app;      // window class, or "class/Site" for a recognised website
+    int seconds;
+} Use;
 
 typedef struct {
-    gboolean auto_log;
+    gboolean tracking;
     gboolean keep_running;  // stay open in the background when the window closes
     gboolean sunday_first;
-    int colour;
 } Options;
 
-extern GPtrArray *rules;    // of Rule *
 extern Options options;
+extern GPtrArray *uses;     // of Use *
 
 void store_load(void);
-
-// Time is held in seconds and written to log.tsv as hours
-int store_seconds(const char *date, const char *activity);
-void store_set_seconds(const char *date, const char *activity, int seconds);
-void store_add_seconds(const char *date, const char *activity, int seconds);
-void store_save_log(void);
-
-void store_add_rule(const char *app, const char *title, const char *activity);
-void store_save_rules(void);
+void store_add(const char *date, int hour, const char *app, int seconds);
+void store_save_usage(void);
+// The category the user picked for an app, or NULL
+const char *store_override(const char *app);
+void store_set_override(const char *app, const char *category);
 void store_save_options(void);
-
-char **store_read_activities(void); // free with g_strfreev
-void store_write_activities(const char *text);
