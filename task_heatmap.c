@@ -3,7 +3,11 @@
 #include <stdlib.h>
 #include <glib.h> // For g_get_home_dir
 
-#define DAYS_IN_YEAR 365
+#define WEEKS 53
+#define CELL 12
+#define STEP 15          // cell plus gap
+#define LABEL_WIDTH 32   // room for weekday names
+#define LABEL_HEIGHT 18  // room for month names
 #define DATA_DIR ".taskheatmap"
 #define LOG_FILE "log.tsv"              // one "date<TAB>activity<TAB>hours" line per entry
 #define ACTIVITIES_FILE "activities.dat" // one activity name per line
@@ -18,15 +22,10 @@ static GPtrArray *entries;
 static GtkWidget *stats_label;
 static GtkWidget *drawing_area;
 static GtkWidget *task_combo_box;
-static GtkWidget *entry;
-static GtkWidget *settings_vbox;
-static GtkWidget *entry_add_activity;
-static GtkWidget *button_add_activity;
-static GtkWidget *button_remove_activity;
-static GtkWidget *advanced_checkbox;
-
-// Function Declarations
-void update_stats_label();
+static GtkWidget *hours_spin;
+static GtkWidget *log_button;
+static GtkWidget *clear_button;
+static GtkWidget *remove_button;
 
 // Helper Functions
 static void format_date(char *buffer, size_t size, int days_ago) {
@@ -181,73 +180,162 @@ static int hours_days_ago(const char *activity, int days_ago) {
     return e ? e->hours : 0;
 }
 
-void calculate_stats(int *total_hours, double *avg_hours_per_day, double *avg_hours_per_week, double *avg_hours_per_month, double *percent_studied) {
-    char *activity = selected_activity();
-
-    *total_hours = 0;
-    int days_with_hours = 0;
-
-    for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        int hours = hours_days_ago(activity, i);
-        if (hours > 0) {
-            *total_hours += hours;
-            days_with_hours++;
-        }
-    }
-    g_free(activity);
-
-    *avg_hours_per_day = (double)(*total_hours) / DAYS_IN_YEAR;
-    *avg_hours_per_week = *avg_hours_per_day * 7;
-    *avg_hours_per_month = *avg_hours_per_day * 30;
-    *percent_studied = (double)days_with_hours / DAYS_IN_YEAR * 100;
+// The grid runs Monday to Sunday, so it starts on a Monday 52 weeks back
+static int days_shown(void) {
+    GDateTime *now = g_date_time_new_now_local();
+    int weekday = g_date_time_get_day_of_week(now); // 1 is Monday
+    g_date_time_unref(now);
+    return (WEEKS - 1) * 7 + weekday;
 }
 
-void update_stats_label() {
-    int total_hours;
-    double avg_hours_per_day, avg_hours_per_week, avg_hours_per_month, percent_studied;
+static void update_stats_label(const char *activity) {
+    int total = 0, days = 0;
 
-    calculate_stats(&total_hours, &avg_hours_per_day, &avg_hours_per_week, &avg_hours_per_month, &percent_studied);
+    for (int i = 0; i < days_shown(); i++) {
+        int hours = hours_days_ago(activity, i);
+        if (hours > 0) {
+            total += hours;
+            days++;
+        }
+    }
 
-    char stats_text[256];
-    snprintf(stats_text, sizeof(stats_text),
-             "You spent %.2f%% of the year on this task.\n"
-             "Total hours this year: %d hrs\n"
-             "Avg hours per day: %.2f hrs\n"
-             "Avg hours per week: %.2f hrs\n"
-             "Avg hours per month: %.2f hrs",
-             percent_studied, total_hours, avg_hours_per_day, avg_hours_per_week, avg_hours_per_month);
+    char text[160];
+    if (activity == NULL) {
+        g_strlcpy(text, "Add an activity to start logging.", sizeof(text));
+    } else if (days == 0) {
+        g_strlcpy(text, "Nothing logged yet.", sizeof(text));
+    } else {
+        snprintf(text, sizeof(text), "%d %s on %d %s, %.1f per day logged",
+                 total, total == 1 ? "hour" : "hours",
+                 days, days == 1 ? "day" : "days", (double)total / days);
+    }
+    gtk_label_set_text(GTK_LABEL(stats_label), text);
+}
 
-    gtk_label_set_text(GTK_LABEL(stats_label), stats_text);
+// Shades of green from the fewest hours to the most, for light and dark themes
+static const double LIGHT_SHADES[4][3] = {
+    {0.67, 0.87, 0.65}, {0.40, 0.74, 0.42}, {0.19, 0.57, 0.27}, {0.07, 0.37, 0.16}};
+static const double DARK_SHADES[4][3] = {
+    {0.08, 0.30, 0.16}, {0.10, 0.46, 0.22}, {0.20, 0.65, 0.30}, {0.38, 0.85, 0.42}};
+
+static void draw_text(GtkWidget *widget, cairo_t *cr, double x, double y, const char *text) {
+    PangoLayout *layout = gtk_widget_create_pango_layout(widget, NULL);
+    char *markup = g_markup_printf_escaped("<span size='small'>%s</span>", text);
+    pango_layout_set_markup(layout, markup, -1);
+    cairo_move_to(cr, x, y);
+    pango_cairo_show_layout(cr, layout);
+    g_free(markup);
+    g_object_unref(layout);
 }
 
 gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
-    int square_size = 20;
-    int padding = 2;
+    GdkRGBA fg;
+    GtkStyleContext *style = gtk_widget_get_style_context(widget);
+    gtk_style_context_get_color(style, gtk_style_context_get_state(style), &fg);
+    int dark = fg.red + fg.green + fg.blue > 1.5; // light text means a dark theme
+    const double (*shades)[3] = dark ? DARK_SHADES : LIGHT_SHADES;
+
     char *activity = selected_activity();
+    int count = days_shown();
+    GDateTime *now = g_date_time_new_now_local();
+    int last_month = 0, last_label_column = -3;
 
-    for (int i = 0; i < DAYS_IN_YEAR; i++) {
-        int hours = hours_days_ago(activity, DAYS_IN_YEAR - 1 - i); // Today is the last square
-        int x = (i % 30) * (square_size + padding); // 30 days per row
-        int y = (i / 30) * (square_size + padding);
+    cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.7);
+    draw_text(widget, cr, 0, LABEL_HEIGHT + 0 * STEP - 2, "Mon");
+    draw_text(widget, cr, 0, LABEL_HEIGHT + 2 * STEP - 2, "Wed");
+    draw_text(widget, cr, 0, LABEL_HEIGHT + 4 * STEP - 2, "Fri");
 
-        if (hours <= 0) {
-            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0); // White for no hours
-        } else {
-            double intensity = (hours > 8) ? 1.0 : (double)hours / 8.0;
-            cairo_set_source_rgb(cr, 0.0, intensity, 0.0); // Green based on hours
+    for (int i = 0; i < count; i++) {
+        int x = LABEL_WIDTH + (i / 7) * STEP;
+        int y = LABEL_HEIGHT + (i % 7) * STEP;
+        int days_ago = count - 1 - i;
+
+        // Name each month above the first column that starts in it
+        if (i % 7 == 0) {
+            GDateTime *day = g_date_time_add_days(now, -days_ago);
+            int month = g_date_time_get_month(day);
+            if (month != last_month && i / 7 - last_label_column >= 3 && i / 7 < WEEKS - 1) {
+                char *name = g_date_time_format(day, "%b");
+                cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.7);
+                draw_text(widget, cr, x, 0, name);
+                g_free(name);
+                last_label_column = i / 7;
+            }
+            last_month = month;
+            g_date_time_unref(day);
         }
 
-        cairo_rectangle(cr, x, y, square_size, square_size);
+        int hours = hours_days_ago(activity, days_ago);
+        if (hours <= 0) {
+            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.09);
+        } else {
+            const double *c = shades[hours <= 2 ? 0 : hours <= 4 ? 1 : hours <= 6 ? 2 : 3];
+            cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+        }
+        cairo_rectangle(cr, x, y, CELL, CELL);
         cairo_fill(cr);
+
+        if (days_ago == 0) { // outline today
+            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.9);
+            cairo_set_line_width(cr, 1);
+            cairo_rectangle(cr, x - 0.5, y - 0.5, CELL + 1, CELL + 1);
+            cairo_stroke(cr);
+        }
     }
+    g_date_time_unref(now);
     g_free(activity);
 
     return FALSE;
 }
 
+static gboolean on_tooltip(GtkWidget *widget, int x, int y, gboolean keyboard,
+                           GtkTooltip *tooltip, gpointer data) {
+    if (keyboard || x < LABEL_WIDTH || y < LABEL_HEIGHT) {
+        return FALSE;
+    }
+    int column = (x - LABEL_WIDTH) / STEP;
+    int row = (y - LABEL_HEIGHT) / STEP;
+    int i = column * 7 + row;
+    int count = days_shown();
+    if (row > 6 || i >= count) {
+        return FALSE;
+    }
+
+    GDateTime *now = g_date_time_new_now_local();
+    GDateTime *day = g_date_time_add_days(now, -(count - 1 - i));
+    char *date = g_date_time_format(day, "%a %-d %b %Y");
+    char *activity = selected_activity();
+    int hours = hours_days_ago(activity, count - 1 - i);
+    char *text = hours > 0
+        ? g_strdup_printf("%s: %d %s", date, hours, hours == 1 ? "hour" : "hours")
+        : g_strdup_printf("%s: nothing logged", date);
+    gtk_tooltip_set_text(tooltip, text);
+
+    // Move the tooltip with the pointer from one square to the next
+    GdkRectangle cell = {LABEL_WIDTH + column * STEP, LABEL_HEIGHT + row * STEP, STEP, STEP};
+    gtk_tooltip_set_tip_area(tooltip, &cell);
+
+    g_free(text);
+    g_free(activity);
+    g_free(date);
+    g_date_time_unref(day);
+    g_date_time_unref(now);
+    return TRUE;
+}
+
+// Brings everything on screen in line with the selected activity
 static void refresh(void) {
-    update_stats_label();
+    char *activity = selected_activity();
+    int today = hours_days_ago(activity, 0);
+
+    update_stats_label(activity);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(hours_spin), today > 0 ? today : 1);
+    gtk_widget_set_sensitive(hours_spin, activity != NULL);
+    gtk_widget_set_sensitive(log_button, activity != NULL);
+    gtk_widget_set_sensitive(clear_button, today > 0);
+    gtk_widget_set_sensitive(remove_button, activity != NULL);
     gtk_widget_queue_draw(drawing_area); // Redraw the heatmap
+    g_free(activity);
 }
 
 // Sets today's hours for the selected activity; 0 clears them
@@ -263,23 +351,20 @@ static void set_today(int hours) {
     }
 }
 
-void on_log_hours(GtkButton *button, gpointer entry) {
-    int hours = atoi(gtk_entry_get_text(GTK_ENTRY(entry)));
-
-    if (hours > 0 && hours <= 24) {
-        set_today(hours);
-    }
+static void on_log_hours(GtkWidget *widget, gpointer data) {
+    gtk_spin_button_update(GTK_SPIN_BUTTON(hours_spin)); // take any typed value
+    set_today(gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hours_spin)));
 }
 
-void on_reset_hours(GtkButton *button, gpointer data) {
+static void on_clear_today(GtkWidget *widget, gpointer data) {
     set_today(0);
 }
 
-void on_task_changed(GtkComboBox *combo_box, gpointer data) {
+static void on_task_changed(GtkComboBox *combo_box, gpointer data) {
     refresh();
 }
 
-void on_add_activity(GtkButton *button, gpointer entry) {
+static void on_add_activity(GtkWidget *widget, gpointer entry) {
     const char *activity = gtk_entry_get_text(GTK_ENTRY(entry));
 
     // Tabs would break the log format
@@ -295,7 +380,7 @@ void on_add_activity(GtkButton *button, gpointer entry) {
 }
 
 // Removes the activity from the list. Its logged hours stay in the log.
-void on_remove_activity(GtkButton *button, gpointer entry) {
+static void on_remove_activity(GtkWidget *widget, gpointer data) {
     int active = gtk_combo_box_get_active(GTK_COMBO_BOX(task_combo_box));
 
     if (active >= 0) {
@@ -306,97 +391,89 @@ void on_remove_activity(GtkButton *button, gpointer entry) {
     }
 }
 
-void on_advanced_checkbox_toggled(GtkToggleButton *toggle_button, gpointer data) {
-    gboolean active = gtk_toggle_button_get_active(toggle_button);
-    gtk_widget_set_visible(settings_vbox, active);
-    gtk_widget_set_visible(button_add_activity, active);
-    gtk_widget_set_visible(entry_add_activity, active);
-    gtk_widget_set_visible(button_remove_activity, active);
+static GtkWidget *build_activity_menu(void) {
+    GtkWidget *menu_button = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(menu_button), "Edit activities");
+
+    GtkWidget *popover = gtk_popover_new(menu_button);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu_button), popover);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
+    gtk_container_add(GTK_CONTAINER(popover), box);
+
+    GtkWidget *add_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "New activity");
+    GtkWidget *add = gtk_button_new_with_label("Add");
+    g_signal_connect(entry, "activate", G_CALLBACK(on_add_activity), entry);
+    g_signal_connect(add, "clicked", G_CALLBACK(on_add_activity), entry);
+    gtk_box_pack_start(GTK_BOX(add_row), entry, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(add_row), add, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), add_row, FALSE, FALSE, 0);
+
+    remove_button = gtk_button_new_with_label("Remove selected (history is kept)");
+    g_signal_connect(remove_button, "clicked", G_CALLBACK(on_remove_activity), NULL);
+    gtk_box_pack_start(GTK_BOX(box), remove_button, FALSE, FALSE, 0);
+
+    gtk_widget_show_all(box);
+    return menu_button;
 }
 
 int main(int argc, char *argv[]) {
-    GtkWidget *window;
-    GtkWidget *vbox;
-    GtkWidget *hbox;
-    GtkWidget *scrolled_window;
-    GtkWidget *button_log_hours;
-    GtkWidget *button_reset_hours;
-    GtkWidget *label_task;
-    GtkWidget *box;
-
     gtk_init(&argc, &argv);
+    load_log();
 
-    window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "Task Heatmap");
-    gtk_window_set_default_size(GTK_WINDOW(window), 800, 600);
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_container_set_border_width(GTK_CONTAINER(vbox), 16);
     gtk_container_add(GTK_CONTAINER(window), vbox);
 
+    // Top row: which activity
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    task_combo_box = gtk_combo_box_text_new();
+    gtk_widget_set_size_request(task_combo_box, 220, -1);
+    gtk_box_pack_start(GTK_BOX(top), task_combo_box, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(top), build_activity_menu(), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(vbox), top, FALSE, FALSE, 0);
+
+    // Middle: the past year
+    drawing_area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(drawing_area, LABEL_WIDTH + WEEKS * STEP, LABEL_HEIGHT + 7 * STEP);
+    gtk_widget_set_halign(drawing_area, GTK_ALIGN_CENTER);
+    gtk_widget_set_has_tooltip(drawing_area, TRUE);
+    g_signal_connect(drawing_area, "draw", G_CALLBACK(on_draw), NULL);
+    g_signal_connect(drawing_area, "query-tooltip", G_CALLBACK(on_tooltip), NULL);
+    gtk_box_pack_start(GTK_BOX(vbox), drawing_area, FALSE, FALSE, 0);
+
     stats_label = gtk_label_new("");
+    gtk_widget_set_halign(stats_label, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(vbox), stats_label, FALSE, FALSE, 0);
 
-    drawing_area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(drawing_area, 800, 400);
-    gtk_box_pack_start(GTK_BOX(vbox), drawing_area, TRUE, TRUE, 0);
-    g_signal_connect(drawing_area, "draw", G_CALLBACK(on_draw), NULL);
+    // Bottom row: today's hours
+    GtkWidget *bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    hours_spin = gtk_spin_button_new_with_range(1, 24, 1);
+    log_button = gtk_button_new_with_label("Log today");
+    clear_button = gtk_button_new_with_label("Clear today");
+    g_signal_connect(hours_spin, "activate", G_CALLBACK(on_log_hours), NULL);
+    g_signal_connect(log_button, "clicked", G_CALLBACK(on_log_hours), NULL);
+    g_signal_connect(clear_button, "clicked", G_CALLBACK(on_clear_today), NULL);
+    gtk_box_pack_start(GTK_BOX(bottom), gtk_label_new("Hours"), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bottom), hours_spin, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bottom), log_button, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bottom), clear_button, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(vbox), bottom, FALSE, FALSE, 0);
 
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
-
-    label_task = gtk_label_new("Task:");
-    gtk_box_pack_start(GTK_BOX(hbox), label_task, FALSE, FALSE, 0);
-
-    task_combo_box = gtk_combo_box_text_new();
-    gtk_box_pack_start(GTK_BOX(hbox), task_combo_box, TRUE, TRUE, 0);
+    // Fill the dropdown only once every widget it updates exists
     g_signal_connect(task_combo_box, "changed", G_CALLBACK(on_task_changed), NULL);
-
-    button_log_hours = gtk_button_new_with_label("Log Hours");
-    gtk_box_pack_start(GTK_BOX(hbox), button_log_hours, FALSE, FALSE, 0);
-
-    entry = gtk_entry_new();
-    gtk_box_pack_start(GTK_BOX(hbox), entry, TRUE, TRUE, 0);
-
-    g_signal_connect(button_log_hours, "clicked", G_CALLBACK(on_log_hours), entry);
-
-    button_reset_hours = gtk_button_new_with_label("Reset Hours");
-    gtk_box_pack_start(GTK_BOX(hbox), button_reset_hours, FALSE, FALSE, 0);
-    g_signal_connect(button_reset_hours, "clicked", G_CALLBACK(on_reset_hours), NULL);
-
-    box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    gtk_box_pack_start(GTK_BOX(vbox), box, FALSE, FALSE, 0);
-
-    advanced_checkbox = gtk_check_button_new_with_label("Show Advanced Settings");
-    gtk_box_pack_start(GTK_BOX(box), advanced_checkbox, FALSE, FALSE, 0);
-    g_signal_connect(advanced_checkbox, "toggled", G_CALLBACK(on_advanced_checkbox_toggled), NULL);
-
-    settings_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-    gtk_box_pack_start(GTK_BOX(vbox), settings_vbox, FALSE, FALSE, 0);
-
-    entry_add_activity = gtk_entry_new();
-    gtk_box_pack_start(GTK_BOX(settings_vbox), entry_add_activity, FALSE, FALSE, 0);
-
-    button_add_activity = gtk_button_new_with_label("Add Activity");
-    gtk_box_pack_start(GTK_BOX(settings_vbox), button_add_activity, FALSE, FALSE, 0);
-    g_signal_connect(button_add_activity, "clicked", G_CALLBACK(on_add_activity), entry_add_activity);
-
-    button_remove_activity = gtk_button_new_with_label("Remove Activity");
-    gtk_box_pack_start(GTK_BOX(settings_vbox), button_remove_activity, FALSE, FALSE, 0);
-    g_signal_connect(button_remove_activity, "clicked", G_CALLBACK(on_remove_activity), NULL);
-
-    gtk_widget_set_visible(settings_vbox, FALSE);
-    gtk_widget_set_visible(button_add_activity, FALSE);
-    gtk_widget_set_visible(entry_add_activity, FALSE);
-    gtk_widget_set_visible(button_remove_activity, FALSE);
-
-    load_log();
     load_activities();
-    update_stats_label();
+    refresh();
 
     gtk_widget_show_all(window);
     gtk_main();
 
     return 0;
 }
-
